@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>账户表</title>
+<style>
+:root{color-scheme:light;--paper:#fff;--ink:#26343e;--muted:#54636d;--blue:#356886;--line:#c9d2d9}
+*{box-sizing:border-box}
+body{margin:0;background:#e9edef;color:var(--ink);font:.875rem/1.45 "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif}
+main{--table-min-width:720px;max-width:1200px;margin:22px auto;padding:0 12px}
+#file-tools,#open-tools{display:flex;gap:6px;flex-wrap:wrap}
+#open-tools{margin-bottom:8px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+h1{font-size:1.125rem;font-weight:500;margin:0}
+.panel{border:1px solid var(--line);background:var(--paper)}
+form{padding:12px}
+label{display:grid;gap:4px;min-width:0}
+input,button{font:inherit;color:inherit}
+input{width:100%;min-width:0;border:1px solid var(--line);border-radius:2px;background:#f8fafb;padding:6px 8px}
+button{border:1px solid var(--line);border-radius:2px;background:#edf2f5;padding:4px 8px;cursor:pointer;white-space:nowrap}
+button:hover{background:#dde7ed}
+button.primary{background:var(--blue);color:#fff;border-color:var(--blue)}
+button.primary:hover{background:#294f67}
+button:disabled{opacity:.6;cursor:wait}
+input:focus,button:focus{outline:none}
+input:focus{background:#e4edf4}
+button:focus-visible{background:#d5e3ed;text-decoration:underline}
+button.primary:focus-visible{background:#294f67}
+#unlock{display:flex;align-items:end;gap:8px;max-width:420px}
+#unlock label{flex:1}
+#vault{border:0;background:transparent}
+.table-wrap{overflow:auto}
+.data-start{border-left:1px solid var(--line)}
+thead .data-cell{border-top:1px solid var(--line)}
+.data-cell:last-child{border-right:1px solid var(--line)}
+tbody .data-cell{background:var(--paper)}
+tbody tr[data-safe] .data-cell{background:#267047;color:#fff;border-bottom-color:#548767}
+tbody tr[data-safe] .data-cell input:focus{background:#1d5637}
+.status-cell{text-align:center}
+.status-tag{padding:4px 2px;border:0;background:transparent;color:#a12c40;font-size:.6875rem;line-height:1.2;font-weight:600;user-select:none;-webkit-user-select:none}
+tr[data-safe] .status-tag{color:#fff}
+.status-tag:hover,.status-tag:focus-visible{background:transparent;text-decoration:underline}
+tbody tr:last-child .data-cell{border-bottom:1px solid var(--line)}
+td input{padding:0 8px;height:36px;background:transparent;border-color:transparent}
+td input:hover{border-color:var(--line)}
+#save-status{font-size:.8125rem;color:var(--muted);margin:6px 0}
+table{border-collapse:collapse;table-layout:fixed;width:100%;min-width:var(--table-min-width);text-align:left}
+th,td{padding:0;border-bottom:1px solid #e2e7eb;overflow-wrap:anywhere}
+th{padding:0 8px;height:34px;background:#f0f4f6;font-weight:500}
+td{height:37px}
+#notice{color:#913043;margin:8px 0;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+@media(max-width:560px){main{margin:16px auto}}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>账户表</h1><div id="file-tools" hidden>
+    <button type="button" class="primary" id="save">保存</button>
+    <button type="button" id="lock">关闭</button>
+  </div></header>
+  <div id="open-tools">
+    <button type="button" id="new">新建</button>
+    <button type="button" id="import">导入文件</button>
+    <button type="button" id="legacy" hidden>迁移旧记录</button>
+    <input id="file" type="file" accept=".lr,.txt,text/plain" hidden>
+  </div>
+  <form class="panel" id="unlock" hidden>
+    <label><span id="master-label">文件密码</span><input id="master" type="password" required></label>
+    <button class="primary" id="unlock-button">打开</button>
+  </form>
+  <section class="panel" id="vault" aria-label="账户表" hidden>
+    <datalist id="types"></datalist>
+    <datalist id="platform-suggestions"></datalist>
+    <div class="table-wrap">
+      <table aria-label="账户记录">
+        <colgroup><col style="width:12.2667%"><col style="width:12.2667%"><col style="width:18.4%"><col style="width:12.2666%"><col style="width:36.8%"><col style="width:8%"></colgroup>
+        <thead><tr><th class="data-cell data-start" scope="col">类型</th><th class="data-cell" scope="col">平台</th><th class="data-cell" scope="col">账户名</th><th class="data-cell" scope="col">密码</th><th class="data-cell" scope="col">备注</th><th class="data-cell status-cell" scope="col">污染</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+  <p id="save-status" role="status" hidden></p>
+  <p id="notice" role="status" hidden></p>
+</main>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const storageKey = 'local-account-table-v1';
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+let legacyData = null;
+let pending = null;
+let filePassword = null;
+let fileHandle = null;
+let filename = '账户表.lr';
+let entries = [];
+let groupingDirty = false;
+let revision = 0;
+let savedRevision = 0;
+let busy = false;
+const toBase64 = bytes => btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
+const fromBase64 = value => Uint8Array.from(atob(value), character => character.charCodeAt(0));
+
+function notice(message = '') {
+  get('notice').textContent = message;
+  get('notice').hidden = !message;
+}
+
+async function deriveKey(password, vaultSalt) {
+  const material = await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey(
+    {name:'PBKDF2',hash:'SHA-256',salt:vaultSalt,iterations:600000},
+    material,{name:'AES-GCM',length:256},false,['encrypt','decrypt']
+  );
+}
+
+async function encryptFile(text, password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(password,salt);
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
+    {name:'AES-GCM',iv},key,encoder.encode(text)
+  ));
+  const bytes = new Uint8Array(28 + ciphertext.length);
+  bytes.set(salt);
+  bytes.set(iv,16);
+  bytes.set(ciphertext,28);
+  return toBase64(bytes);
+}
+
+async function decryptFile(ciphertext, password, legacy = false) {
+  let salt, iv, data;
+  if (legacy) {
+    const saved = JSON.parse(ciphertext);
+    salt = fromBase64(saved.salt);
+    iv = fromBase64(saved.iv);
+    data = fromBase64(saved.data);
+  } else {
+    const bytes = fromBase64(ciphertext.trim());
+    if (bytes.length < 44) throw new Error('加密文件格式不正确。');
+    salt = bytes.subarray(0,16);
+    iv = bytes.subarray(16,28);
+    data = bytes.subarray(28);
+  }
+  const key = await deriveKey(password,salt);
+  const plaintext = await crypto.subtle.decrypt({name:'AES-GCM',iv},key,data);
+  return decoder.decode(plaintext);
+}
+
+function readAccounts(text, legacy) {
+  const invalid = '文件已解密，但内容不是账户表。';
+  let records;
+  try {
+    records = JSON.parse(text);
+  } catch {
+    throw new Error(invalid);
+  }
+  if (legacy && Array.isArray(records)) records = {entries:records};
+  if (!records || (!legacy && records.format !== 'local-account-table') ||
+      !Array.isArray(records.entries) ||
+      !records.entries.every(entry => entry && ['platform','username','password'].every(field => typeof entry[field] === 'string'))) {
+    throw new Error(invalid);
+  }
+  records.entries = records.entries.map(entry => typeof entry.type === 'string'
+    ? entry : {...entry,type:entry.platform,platform:''});
+  return records;
+}
+
+const accountFields = [
+  ['type','类型'],
+  ['platform','平台'],
+  ['username','账户名'],
+  ['password','密码'],
+  ['notes','备注']
+];
+
+function appendRow(entry = null) {
+  const row = document.createElement('tr');
+  const status = document.createElement('td');
+  status.className = 'data-cell status-cell';
+  const tag = document.createElement('button');
+  tag.type = 'button';
+  tag.className = 'status-tag';
+  status.append(tag);
+
+  function updateStatus() {
+    const safe = Boolean(entry && !entry.polluted);
+    row.toggleAttribute('data-safe',safe);
+    tag.hidden = !entry;
+    tag.textContent = safe ? 'SAFE' : 'DANGER';
+    tag.setAttribute('aria-label',safe ? '标记为污染' : '标记为未污染');
+  }
+
+  tag.addEventListener('click',() => {
+    if (!entry) return;
+    entry.polluted = !entry.polluted;
+    markChanged();
+    renderRows(entry);
+  });
+  let needsBlankRow = !entry;
+  for (const [field,label] of accountFields) {
+    const td = document.createElement('td');
+    td.className = field === 'type' ? 'data-cell data-start' : 'data-cell';
+    const input = document.createElement('input');
+    input.setAttribute('aria-label',label);
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.value = entry?.[field] ?? '';
+    if (field === 'type') {
+      input.setAttribute('list','types');
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.isComposing) input.blur();
+      });
+    }
+    if (field === 'platform') input.setAttribute('list','platform-suggestions');
+    if (field === 'type' || field === 'platform') input.addEventListener('change',renderChoices);
+    input.addEventListener('input',() => {
+      const value = input.value;
+      if (!entry) {
+        if (!value) return;
+        entry = {id:crypto.randomUUID(),type:'',platform:'',username:'',password:''};
+        entries.push(entry);
+        groupingDirty = true;
+        if (needsBlankRow) {
+          needsBlankRow = false;
+          appendRow();
+        }
+      }
+      if (field === 'type' && entry.type !== value) groupingDirty = true;
+      entry[field] = value;
+      updateStatus();
+      markChanged();
+    });
+    td.append(input);
+    row.append(td);
+  }
+  row.append(status);
+  updateStatus();
+  row.addEventListener('focusout', event => {
+    if (!entry || row.contains(event.relatedTarget)) return;
+    if (accountFields.some(([field]) => entry[field])) return;
+    const cleared = entry;
+    entries = entries.filter(record => record !== cleared);
+    entry = null;
+    updateStatus();
+    renderChoices();
+    groupingDirty = true;
+    markChanged();
+  });
+  get('rows').append(row);
+  return tag;
+}
+
+function renderRows(focusEntry = null) {
+  const rows = get('rows');
+  rows.replaceChildren();
+  groupingDirty = false;
+  const safeGroups = new Map();
+  const dangerEntries = [];
+  for (const entry of entries) {
+    if (entry.polluted) {
+      dangerEntries.push(entry);
+      continue;
+    }
+    const type = entry.type.trim();
+    if (!safeGroups.has(type)) safeGroups.set(type,[]);
+    safeGroups.get(type).push(entry);
+  }
+  let focusTag;
+  for (const group of safeGroups.values()) {
+    for (const entry of group) {
+      const tag = appendRow(entry);
+      if (entry === focusEntry) focusTag = tag;
+    }
+  }
+  for (const entry of dangerEntries) {
+    const tag = appendRow(entry);
+    if (entry === focusEntry) focusTag = tag;
+  }
+  appendRow();
+  focusTag?.focus();
+}
+
+get('rows').addEventListener('focusout', event => {
+  if (!groupingDirty || get('rows').contains(event.relatedTarget)) return;
+  setTimeout(() => {
+    if (filePassword !== null && groupingDirty && !get('rows').contains(document.activeElement)) renderRows();
+  },0);
+});
+
+function renderChoices() {
+  for (const [id,field] of [['types','type'],['platform-suggestions','platform']]) {
+    const list = get(id);
+    list.replaceChildren();
+    const values = new Set(entries.map(entry => entry[field].trim()).filter(Boolean));
+    for (const value of values) {
+      const option = document.createElement('option');
+      option.value = value;
+      list.append(option);
+    }
+  }
+}
+
+function markChanged() {
+  revision++;
+  get('save-status').textContent = '有未保存的修改';
+}
+
+function promptPassword(mode) {
+  if (busy) return;
+  pending = mode;
+  const creating = mode.kind === 'new';
+  get('master-label').textContent = creating ? '设置文件密码（至少 12 个字符）' : '文件密码';
+  get('unlock-button').textContent = creating ? '创建' : '打开';
+  get('master').autocomplete = creating ? 'new-password' : 'current-password';
+  get('master').minLength = creating ? 12 : 0;
+  get('master').value = '';
+  get('unlock').hidden = false;
+  get('master').focus();
+  notice();
+}
+
+get('new').addEventListener('click',() => promptPassword({kind:'new'}));
+get('legacy').addEventListener('click',() => promptPassword({kind:'legacy'}));
+get('import').addEventListener('click',async () => {
+  if (busy) return;
+  if (typeof window.showOpenFilePicker === 'function') {
+    try {
+      const [handle] = await window.showOpenFilePicker({types:[{description:'LinnetS 密文',accept:{'text/plain':['.lr','.txt']}}]});
+      promptPassword({kind:'file',file:await handle.getFile(),handle});
+      return;
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+    }
+  }
+  get('file').click();
+});
+get('file').addEventListener('change',event => {
+  const [file] = event.target.files;
+  event.target.value = '';
+  if (file) promptPassword({kind:'file',file});
+});
+
+get('unlock').addEventListener('submit',async event => {
+  event.preventDefault();
+  if (busy || !pending) return;
+  if (!globalThis.crypto?.subtle) {
+    notice('当前浏览器无法使用本地加密。');
+    return;
+  }
+  busy = true;
+  get('unlock-button').disabled = true;
+  notice();
+  const mode = pending;
+  try {
+    const password = get('master').value;
+    let records = {entries:[]};
+    if (mode.kind === 'new') {
+      if (password.length < 12) throw new Error('文件密码至少需要 12 个字符。');
+    } else {
+      const legacy = mode.kind === 'legacy';
+      const ciphertext = legacy ? legacyData : await mode.file.text();
+      records = readAccounts(await decryptFile(ciphertext,password,legacy),legacy);
+    }
+    filePassword = password;
+    fileHandle = mode.handle ?? null;
+    filename = mode.file?.name?.replace(/\.[^.]+$/,'') + '.lr';
+    if (!mode.file) filename = '账户表.lr';
+    entries = records.entries;
+    get('master').value = '';
+    get('unlock').hidden = get('open-tools').hidden = true;
+    get('vault').hidden = get('file-tools').hidden = false;
+    renderRows();
+    renderChoices();
+    revision = savedRevision = 0;
+    get('save-status').hidden = false;
+    get('save-status').textContent = mode.kind === 'file' ? '已打开 ' + mode.file.name : '';
+    if (mode.kind === 'legacy') markChanged();
+  } catch (error) {
+    notice(error.name === 'OperationError' ? '文件密码有误，或密文已损坏。' : error.message);
+  } finally {
+    get('unlock-button').disabled = false;
+    busy = false;
+  }
+});
+
+function downloadFile(ciphertext) {
+  const url = URL.createObjectURL(new Blob([ciphertext],{type:'text/plain'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url),60000);
+}
+
+get('save').addEventListener('click',async () => {
+  if (busy || filePassword === null) return;
+  busy = true;
+  get('save').disabled = get('lock').disabled = true;
+  notice();
+  try {
+    if (!fileHandle && typeof window.showSaveFilePicker === 'function') {
+      try {
+        fileHandle = await window.showSaveFilePicker({
+          suggestedName:filename,types:[{description:'LinnetS 密文',accept:{'text/plain':['.lr']}}]
+        });
+      } catch (error) {
+        if (error.name === 'AbortError') return;
+        if (error.name !== 'SecurityError' && error.name !== 'NotAllowedError') throw error;
+      }
+    }
+    const writing = revision;
+    const plaintext = JSON.stringify({format:'local-account-table',entries});
+    const ciphertext = await encryptFile(plaintext,filePassword);
+    if (fileHandle) {
+      const writable = await fileHandle.createWritable();
+      try {
+        await writable.write(ciphertext);
+        await writable.close();
+      } catch (error) {
+        await writable.abort().catch(() => {});
+        throw error;
+      }
+      filename = fileHandle.name;
+    } else {
+      downloadFile(ciphertext);
+    }
+    savedRevision = writing;
+    get('save-status').textContent = revision !== savedRevision ? '有未保存的修改'
+      : fileHandle ? '已保存 ' + filename : '已发起下载 ' + filename;
+  } catch (error) {
+    notice('保存失败：' + error.message);
+  } finally {
+    busy = false;
+    get('save').disabled = get('lock').disabled = false;
+  }
+});
+
+get('lock').addEventListener('click',() => {
+  if (busy || (revision !== savedRevision && !confirm('有未保存的修改，仍要关闭吗？'))) return;
+  filePassword = fileHandle = pending = null;
+  entries = [];
+  revision = savedRevision = 0;
+  for (const id of ['rows','types','platform-suggestions']) get(id).replaceChildren();
+  get('vault').hidden = get('file-tools').hidden = get('save-status').hidden = true;
+  get('open-tools').hidden = false;
+  get('new').focus();
+  notice();
+});
+
+window.addEventListener('beforeunload', event => {
+  if (revision === savedRevision) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
+
+try {
+  legacyData = localStorage.getItem(storageKey);
+  get('legacy').hidden = !legacyData;
+} catch {
+  // File-based operation is available even when browser storage is blocked.
+}
+</script>
+</body>
+</html>
